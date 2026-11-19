@@ -378,6 +378,60 @@ Ad.belongsTo(Coupon, { foreignKey: 'coupon_id', as: 'coupon' });
 DeviceToken.belongsTo(User, { foreignKey: 'user_id', as: 'user' });
 PushNotification.belongsTo(Admin, { foreignKey: 'admin_id', as: 'admin' });
 
+// ── Finance: Chart of Accounts ────────────────────────────────────────────────
+const FinanceAccount = sequelize.define('FinanceAccount', {
+  id:          { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  code:        { type: DataTypes.STRING(20), allowNull: false, unique: true },
+  name:        { type: DataTypes.STRING, allowNull: false },
+  type:        { type: DataTypes.ENUM('asset','liability','equity','revenue','expense'), allowNull: false },
+  sub_type:    { type: DataTypes.STRING, allowNull: true },   // e.g. "current_asset", "cost_of_goods"
+  description: { type: DataTypes.TEXT, allowNull: true },
+  is_active:   { type: DataTypes.BOOLEAN, defaultValue: true },
+  balance:     { type: DataTypes.DECIMAL(14,3), defaultValue: 0 },
+}, { tableName: 'finance_accounts', underscored: true });
+
+// ── Finance: Journal Entries ──────────────────────────────────────────────────
+const JournalEntry = sequelize.define('JournalEntry', {
+  id:          { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  date:        { type: DataTypes.DATEONLY, allowNull: false },
+  reference:   { type: DataTypes.STRING, allowNull: true },   // order number or manual ref
+  description: { type: DataTypes.TEXT, allowNull: false },
+  source:      { type: DataTypes.ENUM('order','guest_order','manual','unregistered'), defaultValue: 'manual' },
+  source_id:   { type: DataTypes.INTEGER, allowNull: true },
+  created_by:  { type: DataTypes.INTEGER, allowNull: true },
+}, { tableName: 'journal_entries', underscored: true });
+
+// ── Finance: Journal Lines (debit/credit per account) ─────────────────────────
+const JournalLine = sequelize.define('JournalLine', {
+  id:         { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  entry_id:   { type: DataTypes.INTEGER, allowNull: false },
+  account_id: { type: DataTypes.INTEGER, allowNull: false },
+  debit:      { type: DataTypes.DECIMAL(14,3), defaultValue: 0 },
+  credit:     { type: DataTypes.DECIMAL(14,3), defaultValue: 0 },
+  description:{ type: DataTypes.STRING, allowNull: true },
+}, { tableName: 'journal_lines', underscored: true });
+
+// ── Finance: Unregistered Sales ───────────────────────────────────────────────
+const UnregisteredSale = sequelize.define('UnregisteredSale', {
+  id:           { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  date:         { type: DataTypes.DATEONLY, allowNull: false },
+  coupon_name:  { type: DataTypes.STRING, allowNull: false },
+  vendor_name:  { type: DataTypes.STRING, allowNull: true },
+  quantity:     { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+  unit_price:   { type: DataTypes.DECIMAL(10,3), allowNull: false },
+  total:        { type: DataTypes.DECIMAL(14,3), allowNull: false },
+  notes:        { type: DataTypes.TEXT, allowNull: true },
+  created_by:   { type: DataTypes.INTEGER, allowNull: true },
+}, { tableName: 'unregistered_sales', underscored: true });
+
+// Finance associations
+JournalEntry.hasMany(JournalLine, { foreignKey: 'entry_id', as: 'lines', onDelete: 'CASCADE' });
+JournalLine.belongsTo(JournalEntry, { foreignKey: 'entry_id', as: 'entry' });
+JournalLine.belongsTo(FinanceAccount, { foreignKey: 'account_id', as: 'account' });
+FinanceAccount.hasMany(JournalLine, { foreignKey: 'account_id', as: 'lines' });
+JournalEntry.belongsTo(Admin, { foreignKey: 'created_by', as: 'creator', constraints: false });
+UnregisteredSale.belongsTo(Admin, { foreignKey: 'created_by', as: 'creator', constraints: false });
+
 module.exports = {
   sequelize,
   Role, Admin, User, Vendor, Category,
@@ -387,4 +441,5 @@ module.exports = {
   DeviceToken, PushNotification,
   LandingSection, LandingItem,
   PhoneOtp, CouponCategory, QrBatch,
+  FinanceAccount, JournalEntry, JournalLine, UnregisteredSale,
 };

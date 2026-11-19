@@ -24,6 +24,7 @@ const couponCategory = require('../controllers/couponCategory.controller');
 const report        = require('../controllers/report.controller');
 const qrBatch       = require('../controllers/qrBatch.controller');
 const vendor        = require('../controllers/vendor.controller');
+const finance       = require('../controllers/finance.controller');
 
 // ── Public ────────────────────────────────────────────────────────────────────
 router.post('/auth/admin/login',    auth.adminLogin);
@@ -139,6 +140,26 @@ router.get('/admin/orders/guest',   adminAuth, canManageOrders, order.adminListG
 router.get('/admin/orders/:id',     adminAuth, canManageOrders, order.adminGetOrder);
 router.patch('/admin/orders/:id',   adminAuth, canManageOrders, order.updateOrderStatus);
 router.post('/admin/orders/:id/refund', adminAuth, canManageOrders, order.refundOrder);
+
+// ── Finance ───────────────────────────────────────────────────────────────────
+const isSuperAdmin = (req, res, next) => {
+  if (!req.admin?.is_super_admin) return res.status(403).json({ success: false, message: 'Super admin only' });
+  next();
+};
+router.get   ('/admin/finance/accounts',                adminAuth, isSuperAdmin, finance.listAccounts);
+router.post  ('/admin/finance/accounts',                adminAuth, isSuperAdmin, finance.createAccount);
+router.put   ('/admin/finance/accounts/:id',            adminAuth, isSuperAdmin, finance.updateAccount);
+router.delete('/admin/finance/accounts/:id',            adminAuth, isSuperAdmin, finance.deleteAccount);
+router.get   ('/admin/finance/journal',                 adminAuth, isSuperAdmin, finance.listJournalEntries);
+router.post  ('/admin/finance/journal',                 adminAuth, isSuperAdmin, finance.createJournalEntry);
+router.delete('/admin/finance/journal/:id',             adminAuth, isSuperAdmin, finance.deleteJournalEntry);
+router.get   ('/admin/finance/pl',                      adminAuth, isSuperAdmin, finance.getPnL);
+router.get   ('/admin/finance/balance-sheet',           adminAuth, isSuperAdmin, finance.getBalanceSheet);
+router.get   ('/admin/finance/inventory',               adminAuth, isSuperAdmin, finance.getCouponInventory);
+router.get   ('/admin/finance/unregistered-sales',      adminAuth, isSuperAdmin, finance.listUnregisteredSales);
+router.post  ('/admin/finance/unregistered-sales',      adminAuth, isSuperAdmin, finance.createUnregisteredSale);
+router.post  ('/admin/finance/unregistered-sales/import', adminAuth, isSuperAdmin, finance.importUnregisteredSales);
+router.delete('/admin/finance/unregistered-sales/:id',  adminAuth, isSuperAdmin, finance.deleteUnregisteredSale);
 
 // QR
 const canScanQr = requirePermission('scan_qr');
