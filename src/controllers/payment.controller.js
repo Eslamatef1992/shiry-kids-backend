@@ -1,3 +1,4 @@
+const { Op } = require('sequelize');
 const { Order, GuestOrder, User, CouponQrCode } = require('../models');
 const { assignCouponQrCodes } = require('./order.controller');
 const { sendOrderConfirmationEmail } = require('../utils/email');
@@ -7,7 +8,9 @@ const APP_URL = (process.env.APP_URL || '').replace(/\/+$/, '');
 const API_PREFIX = '/api/v1';
 
 const PAID_STATUSES = ['CAPTURED', 'PAID'];
-const FAILED_STATUSES = ['FAILED', 'DECLINED', 'CANCELLED', 'CANCELED', 'RESTRICTED', 'VOID', 'TIMEDOUT', 'UNKNOWN', 'ABANDONED'];
+// UNKNOWN is intentionally NOT here: it is a transient state that can still
+// become CAPTURED, so the order must stay pending until Tap gives a final answer.
+const FAILED_STATUSES = ['FAILED', 'DECLINED', 'CANCELLED', 'CANCELED', 'RESTRICTED', 'VOID', 'TIMEDOUT', 'ABANDONED'];
 
 // Public: tells the app whether Tap is configured and which mode/publishable
 // key to use. NEVER returns secret keys.
@@ -28,17 +31,34 @@ async function findOrder(orderType, orderId) {
 // Applies a Tap charge result to the order: updates payment_status and, for
 // logged-in user orders that just became paid, sends the confirmation email.
 async function applyChargeResult(order, type, chargeData) {
+  const Model = type === 'guest_order' ? GuestOrder : Order;
   const status = String(chargeData.status || '').toUpperCase();
-  let payment_status = order.payment_status;
-  if (PAID_STATUSES.includes(status)) payment_status = 'paid';
-  else if (FAILED_STATUSES.includes(status)) payment_status = 'failed';
 
-  const wasUnpaid = order.payment_status !== 'paid';
-  if (payment_status !== order.payment_status || (chargeData.id && chargeData.id !== order.tap_charge_id)) {
-    await order.update({ payment_status, tap_charge_id: chargeData.id || order.tap_charge_id });
+  // Always work from the latest DB row (callers may hold a stale copy).
+  await order.reload();
+  let payment_status = order.payment_status;
+  let justPaid = false;
+
+  if (PAID_STATUSES.includes(status)) {
+    // Atomic transition: only ONE concurrent caller (return page, webhook,
+    // status poll) can flip the order to paid, so QR codes are assigned once.
+    // Never re-pay an order that was refunded.
+    const [affected] = await Model.update(
+      { payment_status: 'paid', tap_charge_id: chargeData.id || order.tap_charge_id },
+      { where: { id: order.id, payment_status: { [Op.notIn]: ['paid', 'refunded'] } } }
+    );
+    justPaid = affected === 1;
+    if (justPaid || order.payment_status === 'paid') payment_status = 'paid';
+  } else if (FAILED_STATUSES.includes(status)) {
+    // Never downgrade an order that is already paid or refunded.
+    await Model.update(
+      { payment_status: 'failed', tap_charge_id: chargeData.id || order.tap_charge_id },
+      { where: { id: order.id, payment_status: { [Op.notIn]: ['paid', 'refunded'] } } }
+    );
+    if (!['paid', 'refunded'].includes(order.payment_status)) payment_status = 'failed';
   }
 
-  if (payment_status === 'paid' && wasUnpaid) {
+  if (justPaid) {
     try {
       // Assign QR codes now that payment is confirmed (was deferred at order creation)
       const resolvedItems = Array.isArray(order.items) ? order.items : [];
@@ -204,8 +224,22 @@ exports.tapStatus = async (req, res) => {
   try {
     const { order_id, order_type } = req.query;
     if (!order_id || !order_type) return res.status(400).json({ success: false, message: 'order_id and order_type are required' });
-    const { order } = await findOrder(order_type, order_id);
+    const { order, type } = await findOrder(order_type, order_id);
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
-    res.json({ success: true, data: { payment_status: order.payment_status } });
+
+    let payment_status = order.payment_status;
+    // The app asks right after the payment page closes, often before the
+    // return callback/webhook has updated the order. Ask Tap directly so the
+    // customer never sees "failed" for a payment that actually went through.
+    if (payment_status !== 'paid' && payment_status !== 'refunded' && order.tap_charge_id) {
+      try {
+        const { secretKey } = await getTapConfig();
+        if (secretKey) {
+          const r = await retrieveCharge(secretKey, order.tap_charge_id);
+          if (r.ok) payment_status = await applyChargeResult(order, type, r.data);
+        }
+      } catch { /* fall back to the stored status */ }
+    }
+    res.json({ success: true, data: { payment_status } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 };
