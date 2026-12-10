@@ -55,6 +55,7 @@ router.post('/payments/tap/charge',  payment.createTapCharge);
 router.get ('/payments/tap/return',  payment.tapReturn);
 router.post('/payments/tap/webhook', payment.tapWebhook);
 router.get ('/payments/tap/status',  payment.tapStatus);
+router.post('/payments/client-log',  payment.clientLog);
 
 // ── User authenticated ────────────────────────────────────────────────────────
 router.get ('/auth/me',             userAuth, auth.me);

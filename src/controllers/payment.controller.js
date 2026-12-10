@@ -218,6 +218,27 @@ exports.tapWebhook = async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 };
 
+// Funnel diagnostics from the app's payment page: which step customers reach
+// and where they drop off or hit errors. Logged only (no DB); view with
+//   pm2 logs --lines 2000 --nostream | grep PAY-CLIENT
+// Only non-personal fields are accepted (order id, event, host, platform).
+exports.clientLog = async (req, res) => {
+  try {
+    const b = req.body || {};
+    const clip = (v, n = 80) => String(v ?? '').slice(0, n);
+    console.log('[PAY-CLIENT]', JSON.stringify({
+      t: new Date().toISOString(),
+      order: clip(b.order_id, 20),
+      type: clip(b.order_type, 12),
+      event: clip(b.event, 40),
+      host: clip(b.host, 80),
+      detail: clip(b.detail, 120),
+      platform: clip(b.platform, 12),
+    }));
+  } catch { /* never fail */ }
+  res.json({ success: true });
+};
+
 // Polled by the Flutter app after the payment WebView closes, to learn the
 // final payment_status for the order.
 exports.tapStatus = async (req, res) => {
