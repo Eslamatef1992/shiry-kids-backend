@@ -1,4 +1,4 @@
-const { Order, GuestOrder, User, DiscountCoupon, Product, Coupon, CouponQrCode, QrScanLog, Admin } = require('../models');
+const { Order, GuestOrder, User, DiscountCoupon, Product, Coupon, CouponVariant, CouponQrCode, QrScanLog, Admin } = require('../models');
 const { paginate, paginateResponse, generateOrderNumber, generateQRCode } = require('../utils/helpers');
 const { sendOrderConfirmationEmail } = require('../utils/email');
 const { Op } = require('sequelize');
@@ -16,18 +16,39 @@ async function resolveOrderItems(items) {
     if (it.type === 'coupon') {
       const c = await Coupon.findByPk(it.id, { include: ['vendor'] });
       if (!c) continue;
-      const totalQr = await CouponQrCode.count({ where: { coupon_id: c.id } });
-      if (totalQr > 0) {
-        const availableQr = await CouponQrCode.count({ where: { coupon_id: c.id, status: 'unassigned' } });
-        if (availableQr < qty) {
-          errors.push(`Not enough QR codes available for "${c.title}" (only ${availableQr} left)`);
+
+      // Coupons with options: the customer must pick one; its own price and
+      // its own QR stock are used instead of the coupon-level ones.
+      const activeVariants = await CouponVariant.findAll({ where: { coupon_id: c.id, status: 'active' } });
+      let variant = null;
+      if (activeVariants.length > 0) {
+        variant = activeVariants.find(v => String(v.id) === String(it.variant_id));
+        if (!variant) {
+          errors.push(`Please choose an option for "${c.title}"`);
           continue;
         }
       }
-      const price = parseFloat(c.price);
+
+      const qrWhere = variant ? { coupon_id: c.id, variant_id: variant.id } : { coupon_id: c.id };
+      const totalQr = await CouponQrCode.count({ where: qrWhere });
+      if (totalQr > 0 || variant) {
+        const availableQr = await CouponQrCode.count({ where: { ...qrWhere, status: 'unassigned' } });
+        if (availableQr < qty) {
+          const label = variant ? `${c.title} - ${variant.name}` : c.title;
+          errors.push(`Not enough QR codes available for "${label}" (only ${availableQr} left)`);
+          continue;
+        }
+      }
+      const price = parseFloat(variant ? variant.price : c.price);
       const lineTotal = price * qty;
       subtotal += lineTotal;
-      resolved.push({ id: c.id, type: 'coupon', name: c.title, image: c.image, vendor_name: c.vendor?.name || null, price, quantity: qty, total: lineTotal });
+      resolved.push({
+        id: c.id, type: 'coupon',
+        variant_id: variant ? variant.id : null,
+        variant_name: variant ? variant.name : null,
+        name: variant ? `${c.title} - ${variant.name}` : c.title,
+        image: c.image, vendor_name: c.vendor?.name || null, price, quantity: qty, total: lineTotal,
+      });
     } else {
       const p = await Product.findByPk(it.id, { include: ['vendor'] });
       if (!p) continue;
@@ -47,10 +68,12 @@ async function resolveOrderItems(items) {
 async function assignCouponQrCodes(resolved, orderId, orderType) {
   for (const item of resolved) {
     if (item.type !== 'coupon') continue;
-    const totalQr = await CouponQrCode.count({ where: { coupon_id: item.id } });
+    // Options: only draw from the chosen option's own QR stock.
+    const scope = item.variant_id ? { coupon_id: item.id, variant_id: item.variant_id } : { coupon_id: item.id };
+    const totalQr = await CouponQrCode.count({ where: scope });
     if (totalQr === 0) continue;
     const codes = await CouponQrCode.findAll({
-      where: { coupon_id: item.id, status: 'unassigned' },
+      where: { ...scope, status: 'unassigned' },
       order: [['id', 'ASC']],
       limit: item.quantity,
     });
@@ -114,10 +137,15 @@ exports.createOrder = async (req, res) => {
 exports.createGuestOrder = async (req, res) => {
   try {
     const { name, phone, address, items, payment_method, discount_code } = req.body;
+    // Optional: when given, the coupons/QR codes are also emailed to the guest.
+    const email = String(req.body.email || '').trim().toLowerCase();
 
     // Validate required guest fields
     if (!name || !name.trim()) {
       return res.status(400).json({ success: false, message: 'Name is required' });
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid email address' });
     }
     const phoneDigits = (phone || '').replace(/\D/g, '');
     if (phoneDigits.length !== 8) {
@@ -147,7 +175,7 @@ exports.createGuestOrder = async (req, res) => {
     const qr_data = `SHIRY-ORDER-${order_number}`;
     const qr_code = await generateQRCode(qr_data);
     const order = await GuestOrder.create({
-      order_number, name: name.trim(), phone: phoneDigits, address: address || '',
+      order_number, name: name.trim(), phone: phoneDigits, email: email || null, address: address || '',
       items: resolved, subtotal, discount, delivery_fees, total, payment_method, discount_code, qr_code,
     });
     // Same rule: only assign QR codes immediately for COD.
@@ -159,6 +187,9 @@ exports.createGuestOrder = async (req, res) => {
       where: { order_id: order.id, order_type: 'guest_order' },
       attributes: ['id', 'coupon_id', 'image', 'code', 'status', 'assigned_at'],
     });
+    if (payment_method === 'cod' && email) {
+      try { sendOrderConfirmationEmail({ name: order.name, email }, order, coupon_qr_codes); } catch { /* never block */ }
+    }
     const orderData = order.toJSON();
     delete orderData.qr_code; // large base64 — not needed by Flutter
     res.status(201).json({ success: true, data: { ...orderData, qr_data, coupon_qr_codes } });

@@ -127,6 +127,10 @@ router.delete('/coupons/:id',       adminAuth, canManageCoupons, coupon.remove);
 router.get   ('/coupons/:id/qr-codes',       adminAuth, canManageCoupons, coupon.listQrCodes);
 router.post  ('/coupons/:id/qr-codes',       adminAuth, canManageCoupons, upload.array('qr_codes', 200), coupon.uploadQrCodes);
 router.delete('/coupons/:id/qr-codes/:qrId', adminAuth, canManageCoupons, coupon.removeQrCode);
+// Coupon options (variants)
+router.post  ('/coupons/:id/variants',             adminAuth, canManageCoupons, coupon.createVariant);
+router.put   ('/coupons/:id/variants/:variantId',  adminAuth, canManageCoupons, coupon.updateVariant);
+router.delete('/coupons/:id/variants/:variantId',  adminAuth, canManageCoupons, coupon.removeVariant);
 
 // Reports (admin)
 const canViewReports = requirePermission('manage_orders', 'manage_coupons');

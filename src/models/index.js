@@ -114,6 +114,8 @@ const Coupon = sequelize.define('Coupon', {
   status:          { type: DataTypes.ENUM('active','inactive','expired'), defaultValue: 'active' },
   featured:        { type: DataTypes.BOOLEAN, defaultValue: false },
   featured_home:   { type: DataTypes.BOOLEAN, defaultValue: false },
+  // Super admin ticks this to show the coupon in the "Recently Added" row on the app home page.
+  recently_added:  { type: DataTypes.BOOLEAN, defaultValue: false },
   // Occasion/category tag used to power the category chips on the Coupons
   // screen (e.g. 'birthday', 'mothers_day'). Free-form string so new
   // categories can be added from the admin without a migration.
@@ -122,6 +124,26 @@ const Coupon = sequelize.define('Coupon', {
   lat:             { type: DataTypes.DECIMAL(10,7), allowNull: true },
   lng:             { type: DataTypes.DECIMAL(10,7), allowNull: true },
 });
+
+// ── Coupon Variant (options inside one coupon, each with its own price/data/stock) ──
+const CouponVariant = sequelize.define('CouponVariant', {
+  id:              { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+  coupon_id:       { type: DataTypes.INTEGER, allowNull: false },
+  name:            { type: DataTypes.STRING, allowNull: false },
+  name_ar:         { type: DataTypes.STRING, allowNull: true },
+  price:           { type: DataTypes.DECIMAL(10,3), allowNull: false },
+  original_price:  { type: DataTypes.DECIMAL(10,3), allowNull: true },
+  discount_percent:{ type: DataTypes.INTEGER, defaultValue: 0 },
+  // Max number of QR codes that may be uploaded for this option (same meaning as coupons.coupon_count).
+  coupon_count:    { type: DataTypes.INTEGER, defaultValue: 1 },
+  description:     { type: DataTypes.TEXT, allowNull: true },
+  description_ar:  { type: DataTypes.TEXT, allowNull: true },
+  terms_and_conditions:    { type: DataTypes.TEXT, allowNull: true },
+  terms_and_conditions_ar: { type: DataTypes.TEXT, allowNull: true },
+  expiry_date:     { type: DataTypes.DATE, allowNull: true },
+  status:          { type: DataTypes.ENUM('active','inactive'), defaultValue: 'active' },
+  sort_order:      { type: DataTypes.INTEGER, defaultValue: 0 },
+}, { tableName: 'coupon_variants', underscored: true });
 
 // ── Discount Coupon (promo codes for checkout) ────────────────────────────────
 const DiscountCoupon = sequelize.define('DiscountCoupon', {
@@ -162,6 +184,7 @@ const GuestOrder = sequelize.define('GuestOrder', {
   order_number:   { type: DataTypes.STRING, allowNull: false, unique: true },
   name:           { type: DataTypes.STRING, allowNull: false },
   phone:          { type: DataTypes.STRING, allowNull: false },
+  email:          { type: DataTypes.STRING, allowNull: true },
   address:        { type: DataTypes.TEXT, allowNull: false },
   items:          { type: DataTypes.JSON, allowNull: false },
   subtotal:       { type: DataTypes.DECIMAL(10,3), allowNull: false },
@@ -188,6 +211,8 @@ const CouponQrCode = sequelize.define('CouponQrCode', {
   order_id:    { type: DataTypes.INTEGER, allowNull: true },
   order_type:  { type: DataTypes.ENUM('order','guest_order'), allowNull: true },
   assigned_at: { type: DataTypes.DATE, allowNull: true },
+  // Set when the coupon uses options: which option this QR code belongs to.
+  variant_id:  { type: DataTypes.INTEGER, allowNull: true },
 });
 
 // ── QR Scan Log ───────────────────────────────────────────────────────────────
@@ -362,6 +387,8 @@ Vendor.hasMany(Coupon, { foreignKey: 'vendor_id' });
 
 Coupon.hasMany(CouponQrCode, { foreignKey: 'coupon_id', as: 'qr_codes', onDelete: 'CASCADE' });
 CouponQrCode.belongsTo(Coupon, { foreignKey: 'coupon_id', as: 'coupon' });
+Coupon.hasMany(CouponVariant, { foreignKey: 'coupon_id', as: 'variants', onDelete: 'CASCADE' });
+CouponVariant.belongsTo(Coupon, { foreignKey: 'coupon_id', as: 'coupon' });
 
 Order.hasMany(CouponQrCode, { foreignKey: 'order_id', constraints: false, scope: { order_type: 'order' }, as: 'coupon_qr_codes' });
 GuestOrder.hasMany(CouponQrCode, { foreignKey: 'order_id', constraints: false, scope: { order_type: 'guest_order' }, as: 'coupon_qr_codes' });
@@ -435,7 +462,7 @@ UnregisteredSale.belongsTo(Admin, { foreignKey: 'created_by', as: 'creator', con
 module.exports = {
   sequelize,
   Role, Admin, User, Vendor, Category,
-  Product, ProductVariant, Coupon, DiscountCoupon, CouponQrCode,
+  Product, ProductVariant, Coupon, CouponVariant, DiscountCoupon, CouponQrCode,
   Order, GuestOrder, QrScanLog, QrRedemption,
   Setting, SeoPage, CmsPage, Banner, Ad,
   DeviceToken, PushNotification,

@@ -71,6 +71,12 @@ async function applyChargeResult(order, type, chargeData) {
         const coupon_qr_codes = await CouponQrCode.findAll({ where: { order_id: order.id, order_type: 'order' } });
         if (user) sendOrderConfirmationEmail(user, order, coupon_qr_codes);
       } catch { /* never block on email */ }
+    } else if (order.email) {
+      // Guest who left an email: send the same confirmation with their QR codes.
+      try {
+        const coupon_qr_codes = await CouponQrCode.findAll({ where: { order_id: order.id, order_type: 'guest_order' } });
+        sendOrderConfirmationEmail({ name: order.name, email: order.email }, order, coupon_qr_codes);
+      } catch { /* never block on email */ }
     }
   }
 

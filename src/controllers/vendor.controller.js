@@ -331,61 +331,76 @@ exports.redemptions = async (req, res) => {
 };
 
 // ── GET /vendor/customers ─────────────────────────────────────────────────────
-// Unique customers who redeemed coupons from this vendor
+// Customers who had QRs scanned as valid (redeemed) at this vendor
 exports.customers = async (req, res) => {
   try {
     if (!requireVendor(req, res)) return;
     const vendorId = req.admin.vendor_id;
+    const { from, to } = req.query;
 
-    const scannerIds = await Admin.findAll({
-      where: { vendor_id: vendorId }, attributes: ['id'],
-    }).then(rows => rows.map(r => r.id));
+    // Get all coupon IDs for this vendor
+    const vendorCoupons = await Coupon.findAll({ where: { vendor_id: vendorId }, attributes: ['id', 'title', 'price'] });
+    if (!vendorCoupons.length) return res.json({ success: true, data: [] });
+    const couponIds = vendorCoupons.map(c => c.id);
+    const couponMap = Object.fromEntries(vendorCoupons.map(c => [c.id, { title: c.title, price: parseFloat(c.price || 0) }]));
 
-    if (!scannerIds.length) return res.json({ success: true, data: [] });
-
-    const redemptions = await QrRedemption.findAll({
-      where: { admin_id: { [Op.in]: scannerIds } },
-      order: [['created_at', 'DESC']],
+    // Step 1: Get all QR codes belonging to this vendor that have been assigned to orders
+    const assignedQrs = await CouponQrCode.findAll({
+      where: { coupon_id: { [Op.in]: couponIds }, order_id: { [Op.ne]: null }, code: { [Op.ne]: null } },
+      attributes: ['id', 'coupon_id', 'order_id', 'order_type', 'code'],
     });
+    if (!assignedQrs.length) return res.json({ success: true, data: [] });
 
-    // Aggregate by order to get customer details
+    const codes = assignedQrs.map(q => q.code);
+    const codeToQr = Object.fromEntries(assignedQrs.map(q => [q.code, q]));
+
+    // Step 2: Get valid scan logs for those codes (with optional date filter)
+    const scanWhere = { qr_code: { [Op.in]: codes }, status: 'valid' };
+    if (from || to) {
+      scanWhere.created_at = {};
+      if (from) scanWhere.created_at[Op.gte] = new Date(from);
+      if (to)   scanWhere.created_at[Op.lte] = new Date(to + ' 23:59:59');
+    }
+    const scanLogs = await QrScanLog.findAll({ where: scanWhere, attributes: ['qr_code', 'createdAt'] });
+    if (!scanLogs.length) return res.json({ success: true, data: [] });
+
+    // Step 3: Fetch customer info for orders that appear in scan logs
+    const scannedCodes = [...new Set(scanLogs.map(l => l.qr_code))];
+    const scannedQrs = scannedCodes.map(code => codeToQr[code]).filter(Boolean);
+
+    const orderIds      = [...new Set(scannedQrs.filter(q => q.order_type === 'order').map(q => q.order_id))];
+    const guestOrderIds = [...new Set(scannedQrs.filter(q => q.order_type === 'guest_order').map(q => q.order_id))];
+
+    const [orders, guestOrders] = await Promise.all([
+      orderIds.length ? Order.findAll({ where: { id: { [Op.in]: orderIds } }, include: [{ model: User, as: 'user', attributes: ['id','name','phone'] }], attributes: ['id'] }) : [],
+      guestOrderIds.length ? GuestOrder.findAll({ where: { id: { [Op.in]: guestOrderIds } }, attributes: ['id','name','phone'] }) : [],
+    ]);
+
+    const orderInfoMap = Object.fromEntries(orders.map(o => [o.id, { key: `user_${o.user?.id || o.id}`, name: o.user?.name || '—', phone: o.user?.phone || '—' }]));
+    const guestInfoMap = Object.fromEntries(guestOrders.map(o => [o.id, { key: `guest_${o.id}`, name: o.name || '—', phone: o.phone || '—' }]));
+
+    // Step 4: Aggregate by customer
     const customerMap = {};
-    await Promise.all(redemptions.map(async (r) => {
-      const row = r.toJSON();
-      let key = null, name = '—', phone = '—', purchasedAt = row.createdAt;
-      try {
-        if (row.order_id && row.order_type === 'order') {
-          const order = await Order.findByPk(row.order_id, {
-            include: [{ model: User, as: 'user', attributes: ['id','name','phone'] }],
-          });
-          if (order?.user) {
-            key = `user_${order.user.id}`;
-            name = order.user.name || '—';
-            phone = order.user.phone || '—';
-            purchasedAt = order.createdAt;
-          }
-        } else if (row.order_id && row.order_type === 'guest_order') {
-          const go = await GuestOrder.findByPk(row.order_id, { attributes: ['name','phone','created_at'] });
-          if (go) {
-            key = `guest_${row.order_id}`;
-            name = go.name || '—';
-            phone = go.phone || '—';
-            purchasedAt = go.createdAt;
-          }
-        }
-      } catch (_) {}
-
-      if (!key) return;
+    for (const log of scanLogs) {
+      const qr = codeToQr[log.qr_code];
+      if (!qr) continue;
+      const info = qr.order_type === 'order' ? orderInfoMap[qr.order_id] : guestInfoMap[qr.order_id];
+      if (!info) continue;
+      const { key, name, phone } = info;
+      const price = couponMap[qr.coupon_id]?.price || 0;
+      const couponTitle = couponMap[qr.coupon_id]?.title || '—';
+      const scanDate = log.createdAt;
       if (!customerMap[key]) {
-        customerMap[key] = { key, name, phone, firstPurchase: purchasedAt, lastPurchase: purchasedAt, totalSpent: 0, redemptionCount: 0 };
+        customerMap[key] = { key, name, phone, firstScan: scanDate, lastScan: scanDate, totalSpent: 0, scanCount: 0, transactions: [] };
       }
-      customerMap[key].redemptionCount++;
-      customerMap[key].totalSpent += parseFloat(row.purchase_amount || 0);
-      if (new Date(purchasedAt) < new Date(customerMap[key].firstPurchase)) customerMap[key].firstPurchase = purchasedAt;
-      if (new Date(purchasedAt) > new Date(customerMap[key].lastPurchase))  customerMap[key].lastPurchase  = purchasedAt;
-    }));
+      customerMap[key].scanCount++;
+      customerMap[key].totalSpent += price;
+      customerMap[key].transactions.push({ coupon: couponTitle, code: qr.code, date: scanDate });
+      if (new Date(scanDate) < new Date(customerMap[key].firstScan)) customerMap[key].firstScan = scanDate;
+      if (new Date(scanDate) > new Date(customerMap[key].lastScan))  customerMap[key].lastScan  = scanDate;
+    }
 
-    const data = Object.values(customerMap).sort((a, b) => b.totalSpent - a.totalSpent);
+    const data = Object.values(customerMap).sort((a, b) => b.scanCount - a.scanCount);
     res.json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 };
